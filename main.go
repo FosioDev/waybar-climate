@@ -634,6 +634,21 @@ func watchBlueZ(st *state, suffix string) error {
 	}
 }
 
+func resolveMAC(macFlag string) string {
+	if mac := strings.TrimSpace(macFlag); mac != "" {
+		return mac
+	}
+	cfgDir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	data, err := os.ReadFile(filepath.Join(cfgDir, "waybar-climate-mac"))
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(data))
+}
+
 func main() {
 	var cfg config
 	flag.BoolVar(&cfg.waybar, "waybar", false, "output JSON lines for Waybar")
@@ -647,6 +662,7 @@ func main() {
 	flag.DurationVar(&cfg.co2Timeout, "co2-timeout", 30*time.Second, "reset CO2 if stale")
 	flag.DurationVar(&cfg.bleTimeout, "ble-timeout", 45*time.Second, "reset BLE if stale")
 	flag.Parse()
+	cfg.mac = resolveMAC(cfg.mac)
 
 	st := &state{cfg: cfg}
 	st.mu.Lock()

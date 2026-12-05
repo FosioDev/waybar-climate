@@ -112,7 +112,19 @@ and replug the USB sensor.
 
 ## Usage
 
+Save your Xiaomi sensor's MAC address to `~/.config/waybar-climate-mac` (or `$XDG_CONFIG_HOME/waybar-climate-mac`):
+
+```bash
+echo "A4:C1:38:XX:XX:XX" > ~/.config/waybar-climate-mac
+```
+
 ### Terminal
+
+```bash
+waybar-climate
+```
+
+You can also pass `--mac` explicitly to override the config file:
 
 ```bash
 waybar-climate --mac A4:C1:38:XX:XX:XX
@@ -124,7 +136,7 @@ Add `--debug` to print BlueZ discovery events, raw BTHome frames, and stale-rese
 
 ```jsonc
 "custom/waybar-climate": {
-  "exec": "waybar-climate --waybar --mac A4:C1:38:XX:XX:XX --warn-color '#e0af68' --crit-color '#f7768e'",
+  "exec": "waybar-climate --waybar --warn-color '#e0af68' --crit-color '#f7768e'",
   "return-type": "json",
   "restart-interval": 5,
   "tooltip": false
@@ -134,7 +146,7 @@ Add `--debug` to print BlueZ discovery events, raw BTHome frames, and stale-rese
 Available flags:
 
 - `--waybar` — stream Waybar JSON lines instead of terminal output
-- `--mac` — Xiaomi LYWSD03MMC MAC address
+- `--mac` — Xiaomi LYWSD03MMC MAC address (defaults to reading `~/.config/waybar-climate-mac`)
 - `--co2-warn` / `--co2-crit` — CO2 ppm thresholds (default `800` / `1200`)
 - `--hum-low` — low humidity % threshold (default `40`)
 - `--warn-color` / `--crit-color` — Pango hex colors (default `#e0af68` / `#f7768e`)
