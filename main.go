@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -31,11 +32,15 @@ var dadjetKey = [8]byte{0xC4, 0xC6, 0xC0, 0x92, 0x40, 0x23, 0xDC, 0x96}
 
 type config struct {
 	waybar     bool
+	waybarIcon bool
 	debug      bool
 	mac        string
+	icon       string
 	co2Warn    int
 	co2Crit    int
 	humLow     float64
+	batWarn    int
+	batCrit    int
 	warnColor  string
 	critColor  string
 	co2Timeout time.Duration
@@ -48,6 +53,7 @@ type state struct {
 	co2Temp  *float64
 	bleTemp  *float64
 	humidity *float64
+	battery  *int
 	lastCO2  time.Time
 	lastBLE  time.Time
 	lastOut  string
@@ -64,20 +70,13 @@ func (s *state) updateDadjet(co2 *int, temp *float64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastCO2 = time.Now()
-	changed := false
-	if co2 != nil && (s.co2 == nil || *s.co2 != *co2) {
+	if co2 != nil {
 		s.co2 = co2
-		changed = true
 	}
-	if temp != nil && (s.co2Temp == nil || fmt.Sprintf("%.1f", *s.co2Temp) != fmt.Sprintf("%.1f", *temp)) {
+	if temp != nil {
 		s.co2Temp = temp
-		if s.bleTemp == nil {
-			changed = true
-		}
 	}
-	if changed {
-		s.emitLocked()
-	}
+	s.emitLocked()
 }
 
 func (s *state) clearDadjet() {
@@ -91,22 +90,20 @@ func (s *state) clearDadjet() {
 	s.emitLocked()
 }
 
-func (s *state) updateBLE(temp, hum *float64) {
+func (s *state) updateBLE(temp, hum *float64, bat *int) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.lastBLE = time.Now()
-	changed := false
-	if temp != nil && (s.bleTemp == nil || fmt.Sprintf("%.1f", *s.bleTemp) != fmt.Sprintf("%.1f", *temp)) {
+	if temp != nil {
 		s.bleTemp = temp
-		changed = true
 	}
-	if hum != nil && (s.humidity == nil || fmt.Sprintf("%.0f", *s.humidity) != fmt.Sprintf("%.0f", *hum)) {
+	if hum != nil {
 		s.humidity = hum
-		changed = true
 	}
-	if changed {
-		s.emitLocked()
+	if bat != nil {
+		s.battery = bat
 	}
+	s.emitLocked()
 }
 
 func (s *state) lastBLEAge() time.Duration {
@@ -132,12 +129,13 @@ func (s *state) expireLoop() {
 			s.co2Temp = nil
 			changed = true
 		}
-		if (s.bleTemp != nil || s.humidity != nil) && time.Since(s.lastBLE) > s.cfg.bleTimeout {
+		if (s.bleTemp != nil || s.humidity != nil || s.battery != nil) && time.Since(s.lastBLE) > s.cfg.bleTimeout {
 			if s.cfg.debug {
 				log.Printf("ble stale (>%s), fallback temp to co2 sensor", s.cfg.bleTimeout)
 			}
 			s.bleTemp = nil
 			s.humidity = nil
+			s.battery = nil
 			changed = true
 		}
 		if changed {
@@ -145,6 +143,48 @@ func (s *state) expireLoop() {
 		}
 		s.mu.Unlock()
 	}
+}
+
+func colorize(s string, sev int, cfg config) string {
+	switch sev {
+	case 2:
+		return fmt.Sprintf("<span color='%s' weight='bold'>%s</span>", cfg.critColor, s)
+	case 1:
+		return fmt.Sprintf("<span color='%s'>%s</span>", cfg.warnColor, s)
+	default:
+		return s
+	}
+}
+
+func marshalJSON(v any) string {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	_ = enc.Encode(v)
+	return strings.TrimRight(buf.String(), "\n")
+}
+
+func (s *state) severities() (co2Sev, humSev, batSev int) {
+	if s.co2 != nil {
+		switch {
+		case *s.co2 >= s.cfg.co2Crit:
+			co2Sev = 2
+		case *s.co2 >= s.cfg.co2Warn:
+			co2Sev = 1
+		}
+	}
+	if s.humidity != nil && *s.humidity < s.cfg.humLow {
+		humSev = 2
+	}
+	if s.battery != nil {
+		switch {
+		case *s.battery <= s.cfg.batCrit:
+			batSev = 2
+		case *s.battery <= s.cfg.batWarn:
+			batSev = 1
+		}
+	}
+	return co2Sev, humSev, batSev
 }
 
 func (s *state) emitLocked() {
@@ -167,7 +207,7 @@ func (s *state) emitLocked() {
 		humVal = fmt.Sprintf("%.0f", *s.humidity)
 	}
 
-	if !s.cfg.waybar {
+	if !s.cfg.waybar && !s.cfg.waybarIcon {
 		line := fmt.Sprintf("\U000f07e4 %s \U000f050f %s° \U000f058e %s%%", co2Val, tempVal, humVal)
 		if line != s.lastOut {
 			s.lastOut = line
@@ -180,29 +220,64 @@ func (s *state) emitLocked() {
 		return
 	}
 
-	co2Part := fmt.Sprintf("\U000f07e4 %s", co2Val)
-	if s.co2 != nil {
-		switch {
-		case *s.co2 >= s.cfg.co2Crit:
-			co2Part = fmt.Sprintf("<span color='%s' weight='bold'>%s</span>", s.cfg.critColor, co2Part)
-		case *s.co2 >= s.cfg.co2Warn:
-			co2Part = fmt.Sprintf("<span color='%s'>%s</span>", s.cfg.warnColor, co2Part)
+	co2Sev, humSev, batSev := s.severities()
+
+	if s.cfg.waybarIcon {
+		maxSev := max(co2Sev, humSev, batSev)
+		class := "normal"
+		if maxSev == 1 {
+			class = "warning"
+		} else if maxSev == 2 {
+			class = "critical"
 		}
+
+		bleTempStr := "--.-"
+		if s.bleTemp != nil {
+			bleTempStr = fmt.Sprintf("%.1f", *s.bleTemp)
+		}
+		batStr := "--"
+		if s.battery != nil {
+			batStr = strconv.Itoa(*s.battery)
+		}
+		co2TempStr := "--.-"
+		if s.co2Temp != nil {
+			co2TempStr = fmt.Sprintf("%.1f", *s.co2Temp)
+		}
+
+		tooltip := fmt.Sprintf(
+			"<b>Xiaomi LYWSD03MMC</b>\n  \U000f050f %s°C   %s   %s\n<b>Dadjet CO2</b>\n  %s   \U000f050f %s°C",
+			bleTempStr,
+			colorize(fmt.Sprintf("\U000f058e %s%%", humVal), humSev, s.cfg),
+			colorize(fmt.Sprintf("\U000f0079 %s%%", batStr), batSev, s.cfg),
+			colorize(fmt.Sprintf("\U000f07e4 %s ppm", co2Val), co2Sev, s.cfg),
+			co2TempStr,
+		)
+
+		line := marshalJSON(struct {
+			Text    string `json:"text"`
+			Tooltip string `json:"tooltip"`
+			Class   string `json:"class"`
+		}{
+			Text:    colorize(s.cfg.icon, maxSev, s.cfg),
+			Tooltip: tooltip,
+			Class:   class,
+		})
+		if line != s.lastOut {
+			s.lastOut = line
+			fmt.Println(line)
+		}
+		return
 	}
 
-	tempPart := fmt.Sprintf("\U000f050f %s°", tempVal)
-
-	humPart := fmt.Sprintf("\U000f058e %s%%", humVal)
-	if s.humidity != nil && *s.humidity < s.cfg.humLow {
-		humPart = fmt.Sprintf("<span color='%s'>%s</span>", s.cfg.critColor, humPart)
-	}
-
-	text := fmt.Sprintf("%s %s %s", co2Part, tempPart, humPart)
-	b, _ := json.Marshal(struct {
+	text := fmt.Sprintf(
+		"%s \U000f050f %s° %s",
+		colorize(fmt.Sprintf("\U000f07e4 %s", co2Val), co2Sev, s.cfg),
+		tempVal,
+		colorize(fmt.Sprintf("\U000f058e %s%%", humVal), humSev, s.cfg),
+	)
+	line := marshalJSON(struct {
 		Text string `json:"text"`
 	}{Text: text})
-	line := string(b)
-
 	if line != s.lastOut {
 		s.lastOut = line
 		fmt.Println(line)
@@ -343,9 +418,9 @@ func runDadjet(st *state) {
 
 // ---------------------------------------------------------------- Xiaomi BLE (BlueZ D-Bus + BTHome v2)
 
-func parseBTHome(b []byte) (pktID *byte, temp, hum *float64) {
+func parseBTHome(b []byte) (pktID *byte, temp, hum *float64, bat *int) {
 	if len(b) < 2 || (b[0]&0xE0) != 0x40 || (b[0]&0x01) != 0 {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	for i := 1; i < len(b); {
 		id := b[i]
@@ -359,6 +434,11 @@ func parseBTHome(b []byte) (pktID *byte, temp, hum *float64) {
 			pktID = &v
 			i += 1
 		case 0x01:
+			if i+1 > len(b) {
+				return
+			}
+			v := int(b[i])
+			bat = &v
 			i += 1
 		case 0x02:
 			if i+2 > len(b) {
@@ -394,7 +474,7 @@ func parseBTHome(b []byte) (pktID *byte, temp, hum *float64) {
 			return
 		}
 	}
-	return pktID, temp, hum
+	return pktID, temp, hum, bat
 }
 
 func extractServiceData(path string, targetSuffix string, props map[string]dbus.Variant, st *state) {
@@ -423,15 +503,15 @@ func extractServiceData(path string, targetSuffix string, props map[string]dbus.
 		if !ok {
 			continue
 		}
-		pktID, temp, hum := parseBTHome(raw)
+		pktID, temp, hum, bat := parseBTHome(raw)
 		if st.cfg.debug {
-			log.Printf("bthome rx path=%s match=%v raw=%x pktID=%v temp=%v hum=%v",
-				path, isTarget, raw, derefB(pktID), derefF(temp), derefF(hum))
+			log.Printf("bthome rx path=%s match=%v raw=%x pktID=%v temp=%v hum=%v bat=%v",
+				path, isTarget, raw, derefB(pktID), derefF(temp), derefF(hum), derefI(bat))
 		}
 		if isTarget {
 			st.touchBLE()
-			if temp != nil || hum != nil {
-				st.updateBLE(temp, hum)
+			if temp != nil || hum != nil || bat != nil {
+				st.updateBLE(temp, hum, bat)
 			}
 		}
 	}
@@ -445,6 +525,13 @@ func derefB(p *byte) any {
 }
 
 func derefF(p *float64) any {
+	if p == nil {
+		return nil
+	}
+	return *p
+}
+
+func derefI(p *int) any {
 	if p == nil {
 		return nil
 	}
@@ -661,6 +748,10 @@ func main() {
 	flag.StringVar(&cfg.critColor, "crit-color", "#f7768e", "Pango hex color for critical")
 	flag.DurationVar(&cfg.co2Timeout, "co2-timeout", 30*time.Second, "reset CO2 if stale")
 	flag.DurationVar(&cfg.bleTimeout, "ble-timeout", 45*time.Second, "reset BLE if stale")
+	flag.BoolVar(&cfg.waybarIcon, "waybar-icon", false, "output compact Waybar icon with detailed tooltip")
+	flag.StringVar(&cfg.icon, "icon", "\U000f0f54", "icon used in --waybar-icon mode")
+	flag.IntVar(&cfg.batWarn, "bat-warn", 20, "Xiaomi battery warning threshold")
+	flag.IntVar(&cfg.batCrit, "bat-crit", 10, "Xiaomi battery critical threshold")
 	flag.Parse()
 	cfg.mac = resolveMAC(cfg.mac)
 
@@ -676,7 +767,7 @@ func main() {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	<-sigCh
-	if !cfg.waybar && !cfg.debug {
+	if !cfg.waybar && !cfg.waybarIcon && !cfg.debug {
 		fmt.Println()
 	}
 }

@@ -3,16 +3,18 @@
 Personal Linux CLI and Waybar monitor for reading room air metrics from two specific sensors:
 
 - **Dadjet MT8057 / ZyAura ZGm053U** (`04d9:a052`) via USB `/dev/hidraw*` (CO2 + fallback temperature)
-- **Xiaomi Mijia LYWSD03MMC** flashed with [pvvx/ATC_MiThermometer](https://github.com/pvvx/ATC_MiThermometer) broadcasting unencrypted **BTHome v2** advertisements via BlueZ D-Bus (temperature + humidity)
+- **Xiaomi Mijia LYWSD03MMC** flashed with [pvvx/ATC_MiThermometer](https://github.com/pvvx/ATC_MiThermometer) broadcasting unencrypted **BTHome v2** advertisements via BlueZ D-Bus (temperature + humidity + battery)
 
 > **Disclaimer:** This project was built with AI assistance as a personal script tailored strictly to my own two sensors and setup. Provided as-is — use at your own risk.
 
 ## Features
 
 - Terminal mode with in-place single-line updates (`\r\033[K`).
-- Streaming JSON output (`--waybar`) with Pango markup colors for CO2 and low humidity thresholds.
 - Automatic fallback to the CO2 sensor's built-in temperature if the BLE hygrometer goes offline or times out.
 - Pure Go USB `hidraw` implementation (no `hidapi`/CGO required); uses BlueZ over D-Bus (`godbus/dbus/v5`) for passive BLE scanning.
+- Two Waybar JSON modes with Pango markup colors:
+  - `--waybar` — inline CO2, temperature, and humidity values in the bar.
+  - `--waybar-icon` — compact single icon colored by the worst active threshold (`normal` / `warning` / `critical`) with a detailed per-sensor hover tooltip (including Xiaomi battery level).
 
 ## Requirements
 
@@ -103,7 +105,7 @@ Requirements: Go 1.27+ and Linux.
 ```bash
 git clone https://github.com/fosiodev/waybar-climate.git
 cd waybar-climate
-go build -o waybar-climate ./cmd/waybar-climate
+go build -o waybar-climate .
 sudo install -Dm755 waybar-climate /usr/local/bin/waybar-climate
 ```
 
@@ -134,6 +136,7 @@ Add `--debug` to print BlueZ discovery events, raw BTHome frames, and stale-rese
 
 ### Waybar
 
+Inline mode:
 ```jsonc
 "custom/waybar-climate": {
   "exec": "waybar-climate --waybar --warn-color '#e0af68' --crit-color '#f7768e'",
@@ -143,12 +146,24 @@ Add `--debug` to print BlueZ discovery events, raw BTHome frames, and stale-rese
 }
 ```
 
-Available flags:
+Compact icon mode with hover tooltip:
+```jsonc
+"custom/waybar-climate": {
+  "exec": "waybar-climate --waybar-icon --warn-color '#e0af68' --crit-color '#f7768e'",
+  "return-type": "json",
+  "restart-interval": 5,
+  "tooltip": true
+}
+```
 
-- `--waybar` — stream Waybar JSON lines instead of terminal output
+Available flags:
+- `--waybar` — stream Waybar JSON lines with inline metrics instead of terminal output
+- `--waybar-icon` — stream compact Waybar icon colored by worst severity with a detailed per-sensor tooltip
+- `--icon` — icon used in `--waybar-icon` mode (default `󰽔`)
 - `--mac` — Xiaomi LYWSD03MMC MAC address (defaults to reading `~/.config/waybar-climate-mac`)
 - `--co2-warn` / `--co2-crit` — CO2 ppm thresholds (default `800` / `1200`)
 - `--hum-low` — low humidity % threshold (default `40`)
+- `--bat-warn` / `--bat-crit` — Xiaomi battery % thresholds (default `20` / `10`)
 - `--warn-color` / `--crit-color` — Pango hex colors (default `#e0af68` / `#f7768e`)
 - `--co2-timeout` / `--ble-timeout` — reset values to `--` if no packets arrive (default `30s` / `45s`)
 - `--debug` — log BLE/timeout diagnostics to `stderr`
